@@ -274,6 +274,26 @@ func TestUnboundCustomerIsANoOpNotAFault(t *testing.T) {
 	}
 }
 
+// The Stripe read is only a tripwire for an unbound customer: without the
+// bridge its paid invoice would never touch Stripe, so a Stripe outage or an
+// unresolvable target must not turn into a fault.
+func TestUnboundCustomerIgnoresStripeFailures(t *testing.T) {
+	f := newBridgeFixture(t, unbound())
+	f.markPaid()
+	f.sc.FailNext("/v1/invoices/"+f.si.ID, 10)
+	if _, err := f.s.DriveInvoice(context.Background(), &f.inv); err != nil {
+		t.Fatalf("stripe outage faulted an unbound customer: %v", err)
+	}
+
+	f.rebind(openmeter.Metadata{"stripe_livemode": "false", "stripe_charge_model": "direct"})
+	if _, err := f.s.DriveInvoice(context.Background(), &f.inv); err != nil {
+		t.Fatalf("unresolvable target faulted an unbound customer: %v", err)
+	}
+	if posts, _ := f.m4.snapshot(); posts != 0 {
+		t.Fatalf("unbound customer reached M4 %d times", posts)
+	}
+}
+
 func TestGrantBindingMismatchIsPermanent(t *testing.T) {
 	cases := map[string]struct {
 		atDraft, atPaid openmeter.Metadata

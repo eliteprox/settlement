@@ -528,8 +528,11 @@ A Stripe paid webhook, an OpenMeter `invoice.updated` notification and the
 reconciliation sweep all take the same path:
 
 1. Reload the OpenMeter invoice and require `paid`.
-2. Resolve the binding (see the table above). An unbound customer stops here.
-   Its paid events also skip the M4 payment-source check.
+2. Resolve the binding (see the table above). For an unbound customer, the
+   Stripe invoice read is only a tripwire. If it succeeds and shows a frozen
+   grant, the result is `m4_grant_mismatch`. Anything else, including a failed
+   read, is the unbound no-op. An unbound customer's paid events also skip the
+   M4 payment-source check.
 3. Read the linked Stripe invoice. Require that it links back by
    `openmeter_invoice_id`, matches the plane, is in USD and has status `paid`.
    A Stripe `void`, `open` or `uncollectible` invoice is refused.
@@ -594,9 +597,10 @@ So an outage shorter than the lookback heals on its own. Replays are logged as
 `refills_replayed` and kept out of `settlement_reconcile_redriven_total`.
 
 Each sweep costs, for every paid invoice inside the window, one OpenMeter
-invoice GET and one cached customer GET. A bound customer's invoice also costs
-one Stripe invoice GET and one M4 top-up. That top-up is a ledger read when
-the refill already landed.
+invoice GET, one cached customer GET and one Stripe invoice GET. A bound
+customer's invoice also costs one M4 top-up, which is a ledger read when the
+refill already landed. The live paid path makes the same calls once per
+event.
 
 ## Further reading
 

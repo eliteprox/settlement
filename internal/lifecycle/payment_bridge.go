@@ -64,10 +64,10 @@ func (s *Settler) refillPaidInvoice(ctx context.Context, inv *openmeter.Invoice)
 	if err != nil {
 		return err
 	}
+	if current == "" {
+		return s.checkUnboundRefill(ctx, inv)
+	}
 	if inv.ExternalIDs.Invoicing == "" {
-		if current == "" {
-			return s.skipUnboundRefill(inv)
-		}
 		return faults.Permanentf("invalid_m4_invoice", "paid invoice %s has no linked Stripe invoice", inv.ID)
 	}
 
@@ -79,17 +79,12 @@ func (s *Settler) refillPaidInvoice(ctx context.Context, inv *openmeter.Invoice)
 	if err != nil {
 		return classify("stripe_invoice_unreadable", fmt.Errorf("read Stripe payment for %s: %w", inv.ID, err))
 	}
-
-	frozen := frozenGrant(paid)
-	if frozen == "" && current == "" {
-		return s.skipUnboundRefill(inv)
-	}
 	if err := refusePrepaid(inv.ID, paid.ID, paid.Metadata); err != nil {
 		return err
 	}
+	frozen := frozenGrant(paid)
 	if frozen != current {
-		return faults.Permanentf("m4_grant_mismatch",
-			"invoice %s froze m4 grant %q but its customer is now bound to %q", inv.ID, frozen, current)
+		return grantMismatch(inv, frozen, current)
 	}
 	if err := verifyPaidUsageInvoice(inv, paid, tgt); err != nil {
 		return err
@@ -112,6 +107,45 @@ func (s *Settler) refillPaidInvoice(ctx context.Context, inv *openmeter.Invoice)
 		"invoice_id", inv.ID, "stripe_invoice", paid.ID, "m4_grant_id", frozen,
 		"operation_ref", ref, "amount_paid_minor", paid.AmountPaid)
 	return nil
+}
+
+// checkUnboundRefill handles a paid invoice whose customer has no binding.
+//
+// Without the bridge such an invoice never touches Stripe at payment time, so
+// the Stripe read here is only a tripwire for an invoice that froze a grant
+// before its customer was unbound: a successful read showing a frozen grant
+// is a mismatch, and anything else, a failed read included, is the no-op.
+func (s *Settler) checkUnboundRefill(ctx context.Context, inv *openmeter.Invoice) error {
+	if inv.ExternalIDs.Invoicing != "" {
+		frozen, err := s.readFrozenGrant(ctx, inv)
+		if err != nil {
+			s.log.Warn("could not check unbound paid invoice for a frozen m4 grant",
+				"invoice_id", inv.ID, "stripe_invoice", inv.ExternalIDs.Invoicing, "error", err)
+		} else if frozen != "" {
+			return grantMismatch(inv, frozen, "")
+		}
+	}
+	metrics.M4GrantRefills.WithLabelValues(refillUnbound).Inc()
+	s.log.Info("paid invoice has no m4 grant binding; nothing to refill",
+		"invoice_id", inv.ID, "openmeter_customer", inv.Customer.ID)
+	return nil
+}
+
+func (s *Settler) readFrozenGrant(ctx context.Context, inv *openmeter.Invoice) (string, error) {
+	tgt, err := s.resolveTarget(ctx, inv)
+	if err != nil {
+		return "", err
+	}
+	paid, err := s.stripe.GetInvoice(ctx, inv.ExternalIDs.Invoicing, tgt.requestOptions(""))
+	if err != nil {
+		return "", err
+	}
+	return frozenGrant(paid), nil
+}
+
+func grantMismatch(inv *openmeter.Invoice, frozen, current string) error {
+	return faults.Permanentf("m4_grant_mismatch",
+		"invoice %s froze m4 grant %q but its customer is now bound to %q", inv.ID, frozen, current)
 }
 
 // verifyPaidUsageInvoice checks the Stripe invoice is the one settlement
@@ -153,11 +187,4 @@ func (s *Settler) verifyRefillSource(ctx context.Context, inv *openmeter.Invoice
 		return HandlerNoop, faults.Permanentf("invoice_source_mismatch", "incorrect Stripe payment source for invoice %s", inv.ID)
 	}
 	return HandlerPaymentStatus, nil
-}
-
-func (s *Settler) skipUnboundRefill(inv *openmeter.Invoice) error {
-	metrics.M4GrantRefills.WithLabelValues(refillUnbound).Inc()
-	s.log.Info("paid invoice has no m4 grant binding; nothing to refill",
-		"invoice_id", inv.ID, "openmeter_customer", inv.Customer.ID)
-	return nil
 }

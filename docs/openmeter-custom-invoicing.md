@@ -286,6 +286,7 @@ the reason settlement needs no database of its own:
 | `openmeter_customer_key` | customer | OpenMeter customer key |
 | `openmeter_line_id` | item | OpenMeter line id, or `rounding-adjustment` |
 | `pymthouse_source` | all | `pymthouse-settlement` |
+| `m4_grant_id` | invoice | The customer's M4 grant, frozen write-once before finalization when `SETTLEMENT_PAYMENT_BRIDGE=m4` |
 
 ---
 
