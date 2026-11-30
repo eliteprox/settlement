@@ -54,7 +54,7 @@ func TestPaidInvoiceRefillsOnlyItsGrantAndReplaysAfterLostResponse(t *testing.T)
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		if body.Ref != inv.ID || body.Amount.Currency != "USD" || body.Amount.Amount != "42.50" {
+		if body.Ref != "invoice-grant:v1:sbx:om:"+inv.ID || body.Amount.Currency != "USD" || body.Amount.Amount != "42.50" {
 			t.Errorf("unexpected M4 funding command %+v", body)
 		}
 		mu.Lock()

@@ -1,22 +1,14 @@
 package lifecycle
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/url"
 	"strings"
-	"time"
-	"unicode"
 
 	"github.com/pymthouse/settlement/internal/faults"
-	"github.com/pymthouse/settlement/internal/money"
+	"github.com/pymthouse/settlement/internal/m4"
 	"github.com/pymthouse/settlement/internal/openmeter"
 )
-
-var m4HTTP = &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func (s *Settler) refillAfterTransition(ctx context.Context, invoiceID, trigger string) error {
 	if s.bridge == nil || trigger != openmeter.TriggerPaid {
@@ -43,8 +35,7 @@ func (s *Settler) refillPaidInvoice(ctx context.Context, inv *openmeter.Invoice)
 		plane = "live"
 	}
 	grant := inv.Metadata.Get("m4_grant_id")
-	if inv.ID == "" || inv.Customer.ID == "" || grant == "" || grant == "." || grant == ".." || len(grant) > 200 ||
-		strings.ContainsAny(grant, "/\\?#%") || strings.IndexFunc(grant, unicode.IsControl) >= 0 ||
+	if inv.ID == "" || inv.Customer.ID == "" || !m4.ValidGrantID(grant) ||
 		s.bridge.CustomerGrants[plane+":"+inv.Customer.ID] != grant {
 		return faults.Permanentf("invalid_m4_grant", "invoice %s requires a matching frozen grant and customer binding", inv.ID)
 	}
@@ -62,28 +53,9 @@ func (s *Settler) refillPaidInvoice(ctx context.Context, inv *openmeter.Invoice)
 	if paid.AmountPaid == 0 {
 		return nil
 	}
-	// M4 persists the command by principal, verb, operation reference and payload.
-	// A lost response, duplicate Stripe event or independent OpenMeter event replays the same command.
-	data, err := json.Marshal(map[string]any{
-		"operation_ref": inv.ID,
-		"amount":        map[string]string{"amount": money.FromMinorUnits(paid.AmountPaid, "USD"), "currency": "USD"},
-	})
+	ref, err := m4.InvoiceGrantRef(tgt.Livemode, inv.ID)
 	if err != nil {
-		return err
+		return faults.Wrap("invalid_m4_invoice", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.bridge.PrivateURL+"/v1/clearinghouse/tenants/"+url.PathEscape(grant)+"/grant/top-up", bytes.NewReader(data))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+s.bridge.Token)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := m4HTTP.Do(req)
-	if err != nil {
-		return fmt.Errorf("refill grant for invoice %s: %w", inv.ID, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("grant refill for invoice %s returned HTTP %d", inv.ID, resp.StatusCode)
-	}
-	return nil
+	return s.grants.TopUpGrant(ctx, grant, ref, paid.AmountPaid)
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/pymthouse/settlement/internal/config"
 	"github.com/pymthouse/settlement/internal/faults"
+	"github.com/pymthouse/settlement/internal/m4"
 	"github.com/pymthouse/settlement/internal/metrics"
 	"github.com/pymthouse/settlement/internal/openmeter"
 	"github.com/pymthouse/settlement/internal/stripe"
@@ -34,7 +35,10 @@ type Settler struct {
 	now    func() time.Time
 
 	customerCache *metadataCache
-	bridge        *config.PaymentBridge
+
+	// bridge and grants are set together when SETTLEMENT_PAYMENT_BRIDGE=m4.
+	bridge *config.PaymentBridge
+	grants *m4.Client
 }
 
 // New builds a Settler.
@@ -53,7 +57,12 @@ func New(om *openmeter.Client, sc *stripe.Client, cfg config.Stripe, log *slog.L
 func (s *Settler) SetClock(now func() time.Time) { s.now = now }
 
 // SetPaymentBridge enables or disables grant refills before the worker starts.
-func (s *Settler) SetPaymentBridge(b *config.PaymentBridge) { s.bridge = b }
+func (s *Settler) SetPaymentBridge(b *config.PaymentBridge) {
+	s.bridge, s.grants = b, nil
+	if b != nil {
+		s.grants = m4.New(b.PrivateURL, b.Token)
+	}
+}
 
 // HandleOpenMeterNotification processes one raw OpenMeter notification body.
 func (s *Settler) HandleOpenMeterNotification(ctx context.Context, raw []byte) (string, error) {
