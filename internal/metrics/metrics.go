@@ -104,6 +104,15 @@ var (
 		Help: "Stuck invoices re-driven by the reconciliation sweeper.",
 	}, []string{"handler"})
 
+	// M4GrantRefills counts paid usage invoices the M4 bridge handled without
+	// a fault: refilled (top-up accepted), unbound (customer has no grant) or
+	// zero_amount. Faults are counted by the DLQ and processing series. A
+	// reconciliation replay counts again, so read it as a rate.
+	M4GrantRefills = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "settlement_m4_grant_refills_total",
+		Help: "Paid usage invoices handled by the M4 grant refill bridge, by outcome.",
+	}, []string{"outcome"})
+
 	// CommittedOffset exposes the last committed offset per topic/partition.
 	CommittedOffset = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "settlement_committed_offset",

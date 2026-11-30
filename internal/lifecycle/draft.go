@@ -44,6 +44,9 @@ func (s *Settler) draftSync(ctx context.Context, inv *openmeter.Invoice) error {
 	if err != nil {
 		return classify("stripe_invoice_rejected", err)
 	}
+	if err := s.freezeGrantBinding(ctx, inv, tgt, stripeInvoice); err != nil {
+		return err
+	}
 
 	mapping, err := s.syncInvoiceItems(ctx, inv, tgt, customerID, stripeInvoice.ID)
 	if err != nil {

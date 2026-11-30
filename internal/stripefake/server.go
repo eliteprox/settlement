@@ -110,6 +110,9 @@ type Server struct {
 	// "open") but leave Payments unset, so PrimaryPaymentIntent() fails
 	// exactly as it does against the real API during that window.
 	omitPaymentOnFinalize int
+
+	// amountPaid overrides the amount_paid recomputed from items, by invoice.
+	amountPaid map[string]int64
 }
 
 // New builds a fake Stripe server.
@@ -123,6 +126,7 @@ func New(cfg Config) *Server {
 		invoices:         map[string]*stripe.Invoice{},
 		items:            map[string]*stripe.InvoiceItem{},
 		paymentIntents:   map[string]*stripe.PaymentIntent{},
+		amountPaid:       map[string]int64{},
 		invoiceAccounts:  map[string]string{},
 		paymentIDs:       map[string]string{},
 		requests:         map[string]int{},
@@ -184,6 +188,30 @@ func (s *Server) SetInvoiceStatus(id, status string) {
 			inv.AmountPaid = inv.Total
 			inv.AmountDue = 0
 		}
+	}
+}
+
+// SetInvoiceAmountPaid pins amount_paid for a paid invoice, e.g. to model a
+// partial payment, instead of recomputing it from the items.
+func (s *Server) SetInvoiceAmountPaid(id string, amount int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.amountPaid[id] = amount
+	if inv, ok := s.invoices[id]; ok {
+		s.retotalLocked(inv)
+	}
+}
+
+// SetInvoiceMetadata sets one metadata key on an invoice out of band, as
+// another integration or a dashboard edit would.
+func (s *Server) SetInvoiceMetadata(id, key, value string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if inv, ok := s.invoices[id]; ok {
+		if inv.Metadata == nil {
+			inv.Metadata = map[string]string{}
+		}
+		inv.Metadata[key] = value
 	}
 }
 
@@ -448,6 +476,17 @@ func (s *Server) updateInvoice(w http.ResponseWriter, r *http.Request) {
 		notFound(w, "invoice")
 		return
 	}
+	// Stripe merges metadata keys on update; an empty value deletes the key.
+	for key, value := range metadataFrom(form) {
+		if invoice.Metadata == nil {
+			invoice.Metadata = map[string]string{}
+		}
+		if value == "" {
+			delete(invoice.Metadata, key)
+		} else {
+			invoice.Metadata[key] = value
+		}
+	}
 	if fee := form.Get("application_fee_amount"); fee != "" {
 		if invoice.Status != "draft" {
 			badRequest(w, "application_fee_amount cannot be updated on a finalized invoice")
@@ -659,6 +698,9 @@ func (s *Server) retotalLocked(invoice *stripe.Invoice) {
 	if invoice.Status == "paid" {
 		invoice.AmountPaid = total
 		invoice.AmountDue = 0
+		if pinned, ok := s.amountPaid[invoice.ID]; ok {
+			invoice.AmountPaid = pinned
+		}
 	}
 }
 

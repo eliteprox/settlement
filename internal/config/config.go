@@ -7,7 +7,6 @@
 package config
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -221,11 +220,12 @@ type Worker struct {
 	Admin         Admin
 }
 
-// PaymentBridge contains private-listener credentials and trusted customer-to-grant bindings.
+// PaymentBridge holds the M4 private-listener credentials used to refill a
+// tenant grant from a paid usage invoice. Grant bindings are not configured
+// here: each OpenMeter customer carries its own m4_grant_id metadata.
 type PaymentBridge struct {
-	PrivateURL     string
-	Token          string
-	CustomerGrants map[string]string
+	PrivateURL string
+	Token      string
 }
 
 func loadPaymentBridge(errs *[]error) *PaymentBridge {
@@ -241,9 +241,6 @@ func loadPaymentBridge(errs *[]error) *PaymentBridge {
 	u, err := url.Parse(b.PrivateURL)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || b.Token == "" {
 		*errs = append(*errs, errors.New("M4_PRIVATE_URL must be a service origin and M4_ADMIN_TOKEN is required"))
-	}
-	if err := json.Unmarshal([]byte(env("SETTLEMENT_M4_CUSTOMER_GRANTS", "")), &b.CustomerGrants); err != nil || len(b.CustomerGrants) == 0 {
-		*errs = append(*errs, errors.New("SETTLEMENT_M4_CUSTOMER_GRANTS must map plane:customer_id to a grant ID"))
 	}
 	return b
 }

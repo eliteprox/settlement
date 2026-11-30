@@ -54,6 +54,14 @@ func (f *fakeStripe) SetInvoiceStatus(id, status string) {
 	f.inner.SetInvoiceStatus(id, status)
 }
 
+func (f *fakeStripe) SetInvoiceAmountPaid(id string, amount int64) {
+	f.inner.SetInvoiceAmountPaid(id, amount)
+}
+
+func (f *fakeStripe) SetInvoiceMetadata(id, key, value string) {
+	f.inner.SetInvoiceMetadata(id, key, value)
+}
+
 func (f *fakeStripe) ItemsFor(invoiceID string) []stripe.InvoiceItem {
 	return f.inner.ItemsFor(invoiceID)
 }

@@ -209,15 +209,8 @@ func (s *Settler) HandleStripeEvent(ctx context.Context, raw []byte) (string, er
 			event.ID, event.Livemode, invoiceID, wantLivemode)
 	}
 	if s.bridge != nil && trigger == openmeter.TriggerPaid {
-		if inv.ExternalIDs.Invoicing == "" {
-			return HandlerPaymentStatus, fmt.Errorf("invoice %s has no Stripe invoice mapping yet", invoiceID)
-		}
-		tgt, err := s.resolveTarget(ctx, inv)
-		if err != nil {
-			return HandlerPaymentStatus, err
-		}
-		if event.Data.Object.ID != inv.ExternalIDs.Invoicing || event.Account != tgt.requestOptions("").Account {
-			return HandlerNoop, faults.Permanentf("invoice_source_mismatch", "incorrect Stripe payment source for invoice %s", invoiceID)
+		if handler, err := s.verifyRefillSource(ctx, inv, event); err != nil {
+			return handler, err
 		}
 	}
 
