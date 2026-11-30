@@ -67,25 +67,56 @@ func (r *Reconciler) Run(ctx context.Context) {
 	}
 }
 
-// Sweep runs one pass over the invoices parked at a sync hook.
+// Sweep runs one pass over the invoices parked at a sync hook and, when the
+// M4 bridge is on, replays grant refills for recently paid invoices.
 func (r *Reconciler) Sweep(ctx context.Context) error {
-	statuses := []string{
-		openmeter.StatusDraft,
-		openmeter.StatusIssuing,
-		openmeter.StatusPaymentProcessing,
+	redriven, _, err := r.redrive(ctx, openmeter.ListInvoicesInput{
+		Statuses: []string{
+			openmeter.StatusDraft,
+			openmeter.StatusIssuing,
+			openmeter.StatusPaymentProcessing,
+		},
+	}, time.Time{})
+	if err != nil {
+		return err
 	}
 
-	page := 1
-	redriven := 0
-
-	for {
-		list, err := r.om.ListInvoices(ctx, openmeter.ListInvoicesInput{
-			Statuses: statuses,
-			PageSize: r.cfg.ReconcilePageSize,
-			Page:     page,
-		})
+	replayed := 0
+	if bridge := r.cfg.PaymentBridge; bridge != nil {
+		// A refill that failed past the live retry budget leaves the invoice
+		// paid in OpenMeter, so it is never parked at a hook again. Replay
+		// every paid invoice updated inside the lookback: M4 answers a
+		// repeated operation ref from its ledger, so a refill that already
+		// landed is a read. Newest first, so the pass stops at the window edge.
+		_, replayed, err = r.redrive(ctx, openmeter.ListInvoicesInput{
+			Statuses: []string{openmeter.StatusPaid},
+			OrderBy:  "updatedAt",
+			Order:    "DESC",
+		}, r.now().Add(-bridge.RefillLookback))
 		if err != nil {
 			return err
+		}
+	}
+
+	r.log.Info("reconciliation sweep complete", "redriven", redriven, "refills_replayed", replayed)
+	return nil
+}
+
+// redrive pages through the invoices matching in and drives each one that
+// has been still for at least ReconcileMinAge. A non-zero updatedSince ends
+// the pass at the first invoice last updated before it, which requires in to
+// be ordered by updatedAt descending.
+//
+// It reports stuck invoices it moved and grant refills it replayed apart: a
+// replay is the sweep's routine job, not a sign the live pipeline dropped an
+// event, so it stays out of settlement_reconcile_redriven_total.
+func (r *Reconciler) redrive(ctx context.Context, in openmeter.ListInvoicesInput, updatedSince time.Time) (redriven, replayed int, err error) {
+	in.PageSize = r.cfg.ReconcilePageSize
+
+	for in.Page = 1; ; in.Page++ {
+		list, err := r.om.ListInvoices(ctx, in)
+		if err != nil {
+			return redriven, replayed, err
 		}
 		if len(list.Items) == 0 {
 			break
@@ -94,6 +125,9 @@ func (r *Reconciler) Sweep(ctx context.Context) error {
 		for i := range list.Items {
 			invoice := &list.Items[i]
 
+			if !updatedSince.IsZero() && invoice.UpdatedAt.Before(updatedSince) {
+				return redriven, replayed, nil
+			}
 			// Skip anything recent enough that its event may still be in
 			// flight. Racing a live notification would mean two workers
 			// driving the same invoice at once.
@@ -123,7 +157,11 @@ func (r *Reconciler) Sweep(ctx context.Context) error {
 					"error", err)
 				continue
 			}
-			if handler == lifecycle.HandlerNoop {
+			switch handler {
+			case lifecycle.HandlerNoop:
+				continue
+			case lifecycle.HandlerGrantRefill:
+				replayed++
 				continue
 			}
 
@@ -140,13 +178,9 @@ func (r *Reconciler) Sweep(ctx context.Context) error {
 		if len(list.Items) < r.cfg.ReconcilePageSize {
 			break
 		}
-		page++
-
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return redriven, replayed, ctx.Err()
 		}
 	}
-
-	r.log.Info("reconciliation sweep complete", "redriven", redriven)
-	return nil
+	return redriven, replayed, nil
 }

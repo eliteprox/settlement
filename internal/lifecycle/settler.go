@@ -23,6 +23,7 @@ const (
 	HandlerIssuingSync    = "issuing_sync"
 	HandlerPaymentStatus  = "payment_status"
 	HandlerCollectRequest = "collect_request"
+	HandlerGrantRefill    = "grant_refill"
 	HandlerNoop           = "noop"
 )
 
@@ -102,7 +103,7 @@ func (s *Settler) HandleOpenMeterNotification(ctx context.Context, raw []byte) (
 // re-driven invoice takes exactly the same path a live event would have.
 func (s *Settler) DriveInvoice(ctx context.Context, inv *openmeter.Invoice) (string, error) {
 	if s.bridge != nil && inv.Status == openmeter.StatusPaid {
-		return HandlerPaymentStatus, s.refillPaidInvoice(ctx, inv)
+		return HandlerGrantRefill, s.refillPaidInvoice(ctx, inv)
 	}
 	if inv.NeedsAttention() {
 		metrics.InvoicesNeedingAttention.WithLabelValues(attentionLabel(inv)).Inc()

@@ -67,8 +67,16 @@ func TestM4WorkerRequiresPrivateCredentials(t *testing.T) {
 	t.Setenv("M4_PRIVATE_URL", "http://clearinghouse:8081")
 	t.Setenv("M4_ADMIN_TOKEN", "test-only")
 	w, err := LoadWorker()
-	if err != nil || w.PaymentBridge == nil || w.PaymentBridge.Token != "test-only" {
+	if err != nil || w.PaymentBridge == nil || w.PaymentBridge.Token != "test-only" || w.PaymentBridge.RefillLookback != 7*24*time.Hour {
 		t.Fatalf("invalid bridge config: %v", err)
+	}
+	t.Setenv("SETTLEMENT_M4_REFILL_LOOKBACK", "0s")
+	if _, err := LoadWorker(); err == nil {
+		t.Fatal("a zero refill lookback was accepted")
+	}
+	t.Setenv("SETTLEMENT_M4_REFILL_LOOKBACK", "48h")
+	if w, err := LoadWorker(); err != nil || w.PaymentBridge.RefillLookback != 48*time.Hour {
+		t.Fatalf("lookback override: %v", err)
 	}
 	t.Setenv("SETTLEMENT_PAYMENT_BRIDGE", "openmeter")
 	w, err = LoadWorker()

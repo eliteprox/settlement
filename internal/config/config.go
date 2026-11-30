@@ -226,6 +226,9 @@ type Worker struct {
 type PaymentBridge struct {
 	PrivateURL string
 	Token      string
+	// RefillLookback is how far back, by updatedAt, the reconciliation sweep
+	// replays refills for paid invoices.
+	RefillLookback time.Duration
 }
 
 func loadPaymentBridge(errs *[]error) *PaymentBridge {
@@ -241,6 +244,10 @@ func loadPaymentBridge(errs *[]error) *PaymentBridge {
 	u, err := url.Parse(b.PrivateURL)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || b.Token == "" {
 		*errs = append(*errs, errors.New("M4_PRIVATE_URL must be a service origin and M4_ADMIN_TOKEN is required"))
+	}
+	b.RefillLookback = envDuration("SETTLEMENT_M4_REFILL_LOOKBACK", 7*24*time.Hour, errs)
+	if b.RefillLookback <= 0 {
+		*errs = append(*errs, errors.New("SETTLEMENT_M4_REFILL_LOOKBACK must be positive"))
 	}
 	return b
 }

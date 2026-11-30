@@ -243,6 +243,10 @@ type ListInvoicesInput struct {
 	PageSize         int
 	Page             int
 	IssuedBefore     *time.Time
+	// OrderBy is an InvoiceOrderBy field (e.g. "updatedAt"); Order is
+	// "ASC" or "DESC". Both are omitted when empty.
+	OrderBy string
+	Order   string
 }
 
 // InvoiceList is one page of invoices.
@@ -341,6 +345,12 @@ func (c *Client) ListInvoices(ctx context.Context, in ListInvoicesInput) (*Invoi
 	}
 	if in.IssuedBefore != nil {
 		q.Set("issuedBefore", in.IssuedBefore.UTC().Format(time.RFC3339Nano))
+	}
+	if in.OrderBy != "" {
+		q.Set("orderBy", in.OrderBy)
+	}
+	if in.Order != "" {
+		q.Set("order", in.Order)
 	}
 	q.Set("expand", "lines")
 
