@@ -12,6 +12,24 @@ import (
 	"github.com/pymthouse/settlement/internal/stripe"
 )
 
+// Metadata flags pymthouse sets on prepaid top-up Stripe objects (Checkout
+// sessions, PaymentIntents and invoices). Prepaid money funds the grant or an
+// allocation through pymthouse under prepaid-* operation refs; a usage
+// invoice refill must never credit it a second time.
+var prepaidMetadataFlags = []string{"pymthouse_topup", "pymthouse_auto_topup"}
+
+// refusePrepaid rejects a Stripe object carrying a prepaid flag.
+func refusePrepaid(invoiceID, stripeObjectID string, metadata map[string]string) error {
+	for _, flag := range prepaidMetadataFlags {
+		if strings.TrimSpace(metadata[flag]) != "" {
+			return faults.Permanentf("m4_prepaid_crossover",
+				"stripe object %s for invoice %s carries prepaid flag %s; prepaid payments never refill a grant from a usage invoice",
+				stripeObjectID, invoiceID, flag)
+		}
+	}
+	return nil
+}
+
 // Outcomes of a refill that is not a fault, for M4GrantRefills.
 const (
 	refillRefilled = "refilled"
@@ -66,6 +84,9 @@ func (s *Settler) refillPaidInvoice(ctx context.Context, inv *openmeter.Invoice)
 	if frozen == "" && current == "" {
 		return s.skipUnboundRefill(inv)
 	}
+	if err := refusePrepaid(inv.ID, paid.ID, paid.Metadata); err != nil {
+		return err
+	}
 	if frozen != current {
 		return faults.Permanentf("m4_grant_mismatch",
 			"invoice %s froze m4 grant %q but its customer is now bound to %q", inv.ID, frozen, current)
@@ -117,6 +138,9 @@ func (s *Settler) verifyRefillSource(ctx context.Context, inv *openmeter.Invoice
 	}
 	if current == "" {
 		return HandlerPaymentStatus, nil
+	}
+	if err := refusePrepaid(inv.ID, event.Data.Object.ID, event.Data.Object.Metadata); err != nil {
+		return HandlerNoop, err
 	}
 	if inv.ExternalIDs.Invoicing == "" {
 		return HandlerPaymentStatus, fmt.Errorf("invoice %s has no Stripe invoice mapping yet", inv.ID)

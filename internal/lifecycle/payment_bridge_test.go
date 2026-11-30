@@ -355,3 +355,33 @@ func TestPaymentAmountsAndStates(t *testing.T) {
 		}
 	})
 }
+
+func TestPrepaidFlaggedStripeObjectsAreRefused(t *testing.T) {
+	for _, flag := range []string{"pymthouse_topup", "pymthouse_auto_topup"} {
+		t.Run("invoice "+flag, func(t *testing.T) {
+			f := newBridgeFixture(t, bound())
+			f.markPaid()
+			f.sc.SetInvoiceMetadata(f.si.ID, flag, "1")
+			_, err := f.s.HandleOpenMeterNotification(context.Background(), notificationFor(t, f.inv.ID, "invoice.updated"))
+			if !faults.IsPermanent(err) || faults.Reason(err) != "m4_prepaid_crossover" {
+				t.Fatalf("got %v, want m4_prepaid_crossover", err)
+			}
+			if posts, _ := f.m4.snapshot(); posts != 0 {
+				t.Fatalf("prepaid object reached M4 %d times", posts)
+			}
+		})
+		t.Run("event "+flag, func(t *testing.T) {
+			f := newBridgeFixture(t, bound())
+			f.markPaid()
+			event := fmt.Sprintf(`{"id":"evt_paid","type":"invoice.paid","livemode":false,"data":{"object":{"id":%q,"metadata":{"openmeter_invoice_id":%q,%q:"1"}}}}`,
+				f.si.ID, f.inv.ID, flag)
+			_, err := f.s.HandleStripeEvent(context.Background(), []byte(event))
+			if !faults.IsPermanent(err) || faults.Reason(err) != "m4_prepaid_crossover" {
+				t.Fatalf("got %v, want m4_prepaid_crossover", err)
+			}
+			if triggers := f.om.triggersFor(f.inv.ID); len(triggers) != 0 {
+				t.Fatalf("refused event still moved OpenMeter: %v", triggers)
+			}
+		})
+	}
+}
