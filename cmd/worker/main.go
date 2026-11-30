@@ -98,6 +98,7 @@ func run() int {
 
 	om := openmeter.New(cfg.OpenMeter)
 	settler := lifecycle.New(om, stripe.New(cfg.Stripe), cfg.Stripe, log)
+	settler.SetPaymentBridge(cfg.PaymentBridge)
 	runner := worker.New(cfg, log, settler, claims, dlq, readers)
 	reconciler := worker.NewReconciler(cfg, log, om, settler)
 

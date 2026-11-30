@@ -473,6 +473,12 @@ the rest are the deployment and integration work around it.
 
 ---
 
+## M4 grant refill on a paid usage invoice
+
+Set `SETTLEMENT_PAYMENT_BRIDGE=m4` to refill grants from verified paid USD usage invoices. The default `openmeter` retains the existing invoice lifecycle. The worker reads `M4_PRIVATE_URL`, the origin of the M4 private listener, and `M4_ADMIN_TOKEN`, its clearinghouse admin credential. Set `SETTLEMENT_M4_CUSTOMER_GRANTS` to a JSON object keyed by `live:<OpenMeter customer ID>` or `sandbox:<OpenMeter customer ID>`. Each value is that customer's authorized grant ID. The invoice must freeze the same ID in `metadata.m4_grant_id`. Use distinct grants per plane.
+
+Both a Stripe payment transition and an OpenMeter invoice update reload the paid invoice. The worker reads the linked Stripe invoice from its configured account and plane and checks the reciprocal OpenMeter invoice ID. It sends the gross Stripe `amount_paid` to `POST /v1/clearinghouse/tenants/{grant_id}/grant/top-up`, with the OpenMeter invoice ID as `operation_ref`. A zero-dollar invoice moves no funds. The user allocation is touched only by prepaid payments in Builder. Replayed events, including a retry after a lost M4 response, reuse the same private admin principal, reference and payload. Missing or conflicting recipient metadata reaches the worker's failure policy. Correct the binding and replay the original event to recover.
+
 ## Further reading
 
 - [docs/architecture.md](docs/architecture.md) — component and data-flow detail

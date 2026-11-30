@@ -34,6 +34,7 @@ type Settler struct {
 	now    func() time.Time
 
 	customerCache *metadataCache
+	bridge        *config.PaymentBridge
 }
 
 // New builds a Settler.
@@ -50,6 +51,9 @@ func New(om *openmeter.Client, sc *stripe.Client, cfg config.Stripe, log *slog.L
 
 // SetClock overrides the clock. Tests only.
 func (s *Settler) SetClock(now func() time.Time) { s.now = now }
+
+// SetPaymentBridge enables or disables grant refills before the worker starts.
+func (s *Settler) SetPaymentBridge(b *config.PaymentBridge) { s.bridge = b }
 
 // HandleOpenMeterNotification processes one raw OpenMeter notification body.
 func (s *Settler) HandleOpenMeterNotification(ctx context.Context, raw []byte) (string, error) {
@@ -88,6 +92,9 @@ func (s *Settler) HandleOpenMeterNotification(ctx context.Context, raw []byte) (
 // reconciliation sweep, which is what makes the sweep trustworthy: a
 // re-driven invoice takes exactly the same path a live event would have.
 func (s *Settler) DriveInvoice(ctx context.Context, inv *openmeter.Invoice) (string, error) {
+	if s.bridge != nil && inv.Status == openmeter.StatusPaid {
+		return HandlerPaymentStatus, s.refillPaidInvoice(ctx, inv)
+	}
 	if inv.NeedsAttention() {
 		metrics.InvoicesNeedingAttention.WithLabelValues(attentionLabel(inv)).Inc()
 		s.log.Warn("invoice needs attention",
@@ -192,6 +199,18 @@ func (s *Settler) HandleStripeEvent(ctx context.Context, raw []byte) (string, er
 			"stripe event %s livemode=%t does not match invoice %s stripe_livemode=%t",
 			event.ID, event.Livemode, invoiceID, wantLivemode)
 	}
+	if s.bridge != nil && trigger == openmeter.TriggerPaid {
+		if inv.ExternalIDs.Invoicing == "" {
+			return HandlerPaymentStatus, fmt.Errorf("invoice %s has no Stripe invoice mapping yet", invoiceID)
+		}
+		tgt, err := s.resolveTarget(ctx, inv)
+		if err != nil {
+			return HandlerPaymentStatus, err
+		}
+		if event.Data.Object.ID != inv.ExternalIDs.Invoicing || event.Account != tgt.requestOptions("").Account {
+			return HandlerNoop, faults.Permanentf("invoice_source_mismatch", "incorrect Stripe payment source for invoice %s", invoiceID)
+		}
+	}
 
 	s.log.Info("advancing payment status",
 		"event_id", event.ID,
@@ -202,6 +221,14 @@ func (s *Settler) HandleStripeEvent(ctx context.Context, raw []byte) (string, er
 		"stripe_account", event.Account,
 	)
 
+	handler, err := s.applyStripePaymentStatus(ctx, invoiceID, trigger)
+	if err == nil {
+		err = s.refillAfterTransition(ctx, invoiceID, trigger)
+	}
+	return handler, err
+}
+
+func (s *Settler) applyStripePaymentStatus(ctx context.Context, invoiceID, trigger string) (string, error) {
 	if err := s.om.UpdatePaymentStatus(ctx, invoiceID, trigger); err != nil {
 		if openmeter.IsAlreadyApplied(err) {
 			// The invoice already moved — a duplicate delivery, or the
@@ -330,13 +357,13 @@ func (s *Settler) paymentPending(ctx context.Context, inv *openmeter.Invoice) er
 	if err := s.om.UpdatePaymentStatus(ctx, inv.ID, trigger); err != nil {
 		if openmeter.IsAlreadyApplied(err) {
 			metrics.InvoiceStateTransitions.WithLabelValues(trigger, "already_applied").Inc()
-			return nil
+			return s.refillAfterTransition(ctx, inv.ID, trigger)
 		}
 		metrics.InvoiceStateTransitions.WithLabelValues(trigger, "error").Inc()
 		return fmt.Errorf("update payment status %s -> %s: %w", inv.ID, trigger, err)
 	}
 	metrics.InvoiceStateTransitions.WithLabelValues(trigger, "ok").Inc()
-	return nil
+	return s.refillAfterTransition(ctx, inv.ID, trigger)
 }
 
 func triggerForStripeInvoiceStatus(inv *stripe.Invoice) (string, bool) {

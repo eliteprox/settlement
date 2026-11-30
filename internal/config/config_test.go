@@ -56,6 +56,29 @@ func TestLoadWorkerRequiresItsUpstreams(t *testing.T) {
 	}
 }
 
+func TestM4WorkerRequiresPrivateCredentialsAndBindings(t *testing.T) {
+	minimalWorkerEnv(t)
+	t.Setenv("SETTLEMENT_PAYMENT_BRIDGE", "m4")
+	t.Setenv("M4_PRIVATE_URL", "")
+	t.Setenv("M4_ADMIN_TOKEN", "")
+	t.Setenv("SETTLEMENT_M4_CUSTOMER_GRANTS", "")
+	if _, err := LoadWorker(); err == nil {
+		t.Fatal("enabled bridge accepted incomplete configuration")
+	}
+	t.Setenv("M4_PRIVATE_URL", "http://clearinghouse:8081")
+	t.Setenv("M4_ADMIN_TOKEN", "test-only")
+	t.Setenv("SETTLEMENT_M4_CUSTOMER_GRANTS", `{"sandbox:om-customer":"grant-e2e"}`)
+	w, err := LoadWorker()
+	if err != nil || w.PaymentBridge.CustomerGrants["sandbox:om-customer"] != "grant-e2e" {
+		t.Fatalf("invalid bridge config: %v", err)
+	}
+	t.Setenv("SETTLEMENT_PAYMENT_BRIDGE", "openmeter")
+	w, err = LoadWorker()
+	if err != nil || w.PaymentBridge != nil {
+		t.Fatalf("flag off should use existing lifecycle: %v", err)
+	}
+}
+
 func TestLoadWorkerRejectsInvalidValues(t *testing.T) {
 	cases := map[string]struct {
 		key, value string

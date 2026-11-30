@@ -7,8 +7,10 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -211,11 +213,39 @@ type Worker struct {
 	ReconcileMinAge   time.Duration
 	ReconcilePageSize int
 
-	Kafka     Kafka
-	OpenMeter OpenMeter
-	Stripe    Stripe
-	Dedupe    Dedupe
-	Admin     Admin
+	Kafka         Kafka
+	OpenMeter     OpenMeter
+	Stripe        Stripe
+	PaymentBridge *PaymentBridge
+	Dedupe        Dedupe
+	Admin         Admin
+}
+
+// PaymentBridge contains private-listener credentials and trusted customer-to-grant bindings.
+type PaymentBridge struct {
+	PrivateURL     string
+	Token          string
+	CustomerGrants map[string]string
+}
+
+func loadPaymentBridge(errs *[]error) *PaymentBridge {
+	switch env("SETTLEMENT_PAYMENT_BRIDGE", "openmeter") {
+	case "openmeter":
+		return nil
+	case "m4":
+	default:
+		*errs = append(*errs, errors.New("SETTLEMENT_PAYMENT_BRIDGE must be openmeter or m4"))
+		return nil
+	}
+	b := &PaymentBridge{PrivateURL: strings.TrimRight(env("M4_PRIVATE_URL", ""), "/"), Token: env("M4_ADMIN_TOKEN", "")}
+	u, err := url.Parse(b.PrivateURL)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || b.Token == "" {
+		*errs = append(*errs, errors.New("M4_PRIVATE_URL must be a service origin and M4_ADMIN_TOKEN is required"))
+	}
+	if err := json.Unmarshal([]byte(env("SETTLEMENT_M4_CUSTOMER_GRANTS", "")), &b.CustomerGrants); err != nil || len(b.CustomerGrants) == 0 {
+		*errs = append(*errs, errors.New("SETTLEMENT_M4_CUSTOMER_GRANTS must map plane:customer_id to a grant ID"))
+	}
+	return b
 }
 
 // Admin configures the worker's optional /admin ops console.
@@ -273,7 +303,8 @@ func LoadWorker() (Worker, error) {
 		ReconcileMinAge:   envDuration("SETTLEMENT_RECONCILE_MIN_AGE", 10*time.Minute, &errs),
 		ReconcilePageSize: envInt("SETTLEMENT_RECONCILE_PAGE_SIZE", 100, &errs),
 
-		Kafka: loadKafka(&errs),
+		Kafka:         loadKafka(&errs),
+		PaymentBridge: loadPaymentBridge(&errs),
 		OpenMeter: OpenMeter{
 			BaseURL:                strings.TrimRight(env("SETTLEMENT_OPENMETER_URL", ""), "/"),
 			APIKey:                 env("SETTLEMENT_OPENMETER_API_KEY", ""),
