@@ -198,7 +198,12 @@ whether a redrive will help:
 | `stripe_finalize_rejected` | Stripe refused to finalize | After fixing the cause |
 | `stripe_invoice_void` | The Stripe invoice was voided | No — resolve manually |
 | `missing_stripe_invoice` | Reached issuing with no Stripe invoice | Yes — re-drive the draft sync first |
-| `retry_exhausted` | Transient failures outlasted the retry budget | Yes, once the upstream recovers |
+| `m4_grant_mismatch` | The grant frozen on the Stripe invoice differs from the customer's current `m4_grant_id` | After deciding which grant is owed; fix the Stripe invoice or customer metadata |
+| `invalid_m4_grant` | The grant id is not a safe M4 path segment | After fixing the customer metadata |
+| `invalid_m4_invoice` / `invalid_m4_payment` | A bound customer's paid invoice is not USD, has no linked Stripe invoice, or Stripe does not confirm it paid | No — investigate the invoice |
+| `m4_prepaid_crossover` | The Stripe object carries `pymthouse_topup` / `pymthouse_auto_topup` | No — a prepaid payment is linked to a usage invoice; investigate |
+| `m4_rejected` | M4 refused the top-up with a 4xx (bad token, unknown grant, conflicting ref) | After fixing the cause |
+| `retry_exhausted` | Transient failures outlasted the retry budget | Yes, once the upstream recovers. The reconciliation sweep also replays an M4 refill within `SETTLEMENT_M4_REFILL_LOOKBACK` |
 
 Read the parked messages before acting:
 
